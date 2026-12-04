@@ -67,7 +67,25 @@ PARAM2=0-11`;
 // Default parameters text for the compare button (job config compare)
 const COMPARE_DEFAULT_PARAMS = `ACTION=compare_jobconfig
 PARAM1=http://vjenkins.rge.com/job/job_A/
-PARAM2=http://vjenkins.rge.com/job/job_B/`;
+PARAM2=http://vjenkins.rge.com/job/job_B/
+FilterOut=""`;
+
+// compare dialog의 Usage (backslash를 그대로 보여주기 위해 String.raw 사용)
+const COMPARE_USAGE = String.raw`ACTION=compare_jobconfig
+PARAM1=http://vjenkins.lge.com/jenkins06/job/job_A/         #비교할 page A
+PARAM2=http://vjenkins.lge.com/jenkins06/job/job_B/         #비교할 page B
+FilterOut="^\d{2}:\d{2}:\d{2} "                             #Regexp (비우면 미적용)
+
+# PARAM: job URL(view/folder 경로 포함, 끝에 /configure 가능)은 configure page로 변경하여 비교,
+#        그 외 URL(build, console, 다른 site 등)은 입력한 URL 자체의 본문을 비교 (이 경우 Save 불가)
+# FilterOut: 각 줄(line)에서 regexp에 일치하는 모든 부분을 지우고 비교. 일치한 부분만 다른 줄은 diff로 보지 않음 (화면에는 원본 표시)
+#   JavaScript regexp, 여러 패턴은 | 로 연결, 줄 단위라 ^ 는 각 줄의 시작
+#   ex: "^\d{2}:\d{2}:\d{2} "                  줄 앞의 시각       (13:17:25 Running as SYSTEM)
+#   ex: "\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"  줄 중간의 날짜+시각 (built at 2026-07-02 19:12:25)
+#   ex: "#\d+"                                 build 번호         (Started by upstream #1234)
+#   ex: "\d+\.\d+\.\d+\.\d+"                   IP 주소            (VP6_COM_BUILD_10.158.11.125)
+#   ex: "\s+$"                                 줄 끝 공백
+#   ex: "^\d{2}:\d{2}:\d{2} |#\d+"             첫번째/세번째 동시 적용 (A|B 로 연결)
 
 // Parse "KEY=VALUE" lines into an object (first '=' splits key and value)
 function parseParamLines(text) {
@@ -463,7 +481,7 @@ async function handleRunClick(runUrl, buttonName, openInNewTab = false) {
     url: dialogUrl,
     type: 'popup',
     width: 1040,
-    height: findActionModule(runUrl) ? 640 : 450,
+    height: findActionModule(runUrl) || buttonName === 'compare' ? 640 : 450,
     left: 300,
     top: 200
   });
@@ -580,6 +598,10 @@ async function loadParameters() {
   try {
     const result = await chrome.storage.local.get([storageKey]);
     if (result[storageKey]) {
+      // compare: FilterOut 추가 전에 저장된 값에는 기본 FilterOut=""를 덧붙인다
+      if (runButton === 'compare' && !/^FilterOut=/m.test(result[storageKey])) {
+        return result[storageKey].replace(/\s*$/, '\nFilterOut=""');
+      }
       return result[storageKey];
     }
   } catch (error) {
@@ -609,6 +631,14 @@ async function initializeRunDialog() {
   // Load saved parameters
   const savedParams = await loadParameters();
   previousTextarea.value = savedParams;
+
+  // compare: search dialog와 같은 layout (Enter Parameters + Usage & Result)
+  if (runButton === 'compare') {
+    document.body.classList.add('search-mode');
+    document.getElementById('previousParamsTitle').style.display = 'none';
+    previousTextarea.style.display = 'none';
+    document.getElementById('searchResult').innerHTML = `<pre class="usage">${JobSearch.escapeHtml(COMPARE_USAGE)}</pre>`;
+  }
 
   // Check if current page URL matches any configured site and update PARAM1
   let updatedParams = savedParams;
@@ -648,8 +678,14 @@ async function initializeRunDialog() {
         if (targetWindow.id === undefined) {
           throw new Error('일반 브라우저 창을 찾을 수 없습니다.');
         }
+        // FilterOut="regexp": 줄 단위로 일치하는 부분을 비교에서 제외 (따옴표는 제거)
+        const filterOut = (compareParams.FilterOut || '').replace(/^"(.*)"$/, '$1');
+        if (filterOut) {
+          try { new RegExp(filterOut, 'g'); } catch (e) { alert('FilterOut regexp 오류: ' + e.message); return; }
+        }
         const compareUrl = chrome.runtime.getURL(
-          `compare_page.html?p1=${encodeURIComponent(compareParams.PARAM1)}&p2=${encodeURIComponent(compareParams.PARAM2)}`
+          `compare_page.html?p1=${encodeURIComponent(compareParams.PARAM1)}&p2=${encodeURIComponent(compareParams.PARAM2)}` +
+          (filterOut ? `&f=${encodeURIComponent(filterOut)}` : '')
         );
         await chrome.tabs.create({ windowId: targetWindow.id, url: compareUrl, active: true });
         await chrome.windows.update(targetWindow.id, { focused: true });
@@ -733,6 +769,19 @@ async function initializeRunDialog() {
   });
 }
 
+// Execute 시점에 일반 browser window에서 active인 tab의 URL (dialog가 열린 뒤 tab을 바꿨을 수 있으므로 열 때 전달된 pageUrl 대신 사용).
+// 조회할 수 없으면 pageUrl로 대체한다.
+async function getActiveTabUrl() {
+  try {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+    const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+    if (tab && tab.url) return tab.url;
+  } catch (error) {
+    console.error('Failed to get active tab URL:', error);
+  }
+  return pageUrl;
+}
+
 // run 값(Config/Log/Name | RemoveHistory | job)에 해당하는 action module (없으면 null)
 function findActionModule(value) {
   return [JobSearch, JobRemoveHistory, JobTrigger].find(m => m.isAction(value)) || null;
@@ -814,12 +863,13 @@ async function initializeSearchDialog() {
     stopBtn.style.display = actionModule.STOPPABLE ? '' : 'none';
     running = (async () => {
       try {
-        await actionModule.run(params, pageUrl, ui);
+        await actionModule.run(params, await getActiveTabUrl(), ui);
       } catch (error) {
         console.error('Search failed:', error);
         ui.error(error.message);
       }
     })();
+
     await running;
     stopBtn.style.display = 'none';
     stopBtn.disabled = false;

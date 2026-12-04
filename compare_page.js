@@ -9,13 +9,35 @@ const MAX_DP_CELLS = 25e6;
 
 const $ = (id) => document.getElementById(id);
 
+// FilterOut: regexp에 일치하는 부분은 줄 단위로 제거한 뒤 비교한다 (일치한 부분의 차이는 diff로 보지 않는다). 표시되는 값은 원본 그대로.
+let filterRe = null;
+const filterLine = (line) => (filterRe ? line.replace(filterRe, '') : line);
+const filterValue = (value) => (filterRe ? value.split('\n').map(filterLine).join('\n') : value);
+
+// FilterOut 적용 결과와, 결과의 각 글자가 원본에서 위치한 index
+function filterWithIndex(line) {
+  let text = '';
+  const idx = [];
+  let last = 0;
+  for (const m of line.matchAll(filterRe)) {
+    for (let k = last; k < m.index; k++) { text += line[k]; idx.push(k); }
+    last = m.index + m[0].length;
+  }
+  for (let k = last; k < line.length; k++) { text += line[k]; idx.push(k); }
+  return { text, idx };
+}
+
 // ========== Fetch & parse ==========
 
-// job URL(/job/A/job/B/..., build 번호나 configure가 붙어 있어도 됨)에서 job root를 뽑는다.
-function toJobUrls(raw) {
-  const m = raw.trim().match(/^(https?:\/\/.*?\/job\/[^/?#]+(?:\/job\/[^/?#]+)*)/);
-  if (!m) throw new Error(`job URL 형식이 아닙니다: ${raw}`);
-  return { jobUrl: `${m[1]}/`, configUrl: `${m[1]}/configure` };
+// URL이 job URL(/job/A/job/B/ 또는 그 뒤에 /configure)이면 configure page로 바꿔 비교하고 (job page 안의 view/folder 경로는 그대로 유지),
+// build 등 그 밖의 모든 page는 입력된 URL 자체를 비교한다.
+function toTarget(raw) {
+  const url = raw.trim();
+  const m = url.match(/^(https?:\/\/[^?#]*?\/job\/[^/?#]+(?:\/job\/[^/?#]+)*)\/?(?:configure\/?)?(?:[?#].*)?$/);
+  if (m) return { kind: 'config', name: jobDisplayName(m[1]), url: `${m[1]}/configure` };
+  if (!/^https?:\/\//i.test(url)) throw new Error(`http(s) URL이 아닙니다: ${raw}`);
+  const u = new URL(url);
+  return { kind: 'page', name: decodeURIComponent(u.host + u.pathname.replace(/\/$/, '')), url };
 }
 
 function jobDisplayName(jobUrl) {
@@ -23,16 +45,15 @@ function jobDisplayName(jobUrl) {
 }
 
 // 지정한 scheme으로 실패하면 반대 scheme으로 한 번 더 시도한다 (run dialog가 http를 강제하는 것과 별개로 입력값 그대로 존중).
-async function fetchConfigDoc(configUrl) {
-  const alt = /^https:/i.test(configUrl) ? configUrl.replace(/^https:/i, 'http:') : configUrl.replace(/^http:/i, 'https:');
+// parse(resp): 응답을 읽어 반환하고, 잘못된 응답이면 throw
+async function fetchWithFallback(pageUrl, parse) {
+  const alt = /^https:/i.test(pageUrl) ? pageUrl.replace(/^https:/i, 'http:') : pageUrl.replace(/^http:/i, 'https:');
   const errors = [];
-  for (const url of [configUrl, alt]) {
+  for (const url of [pageUrl, alt]) {
     try {
       const resp = await fetch(url, { credentials: 'include', cache: 'no-store' }); // 저장 후 다시 읽을 때 cache 사용 금지
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const doc = new DOMParser().parseFromString(await resp.text(), 'text/html');
-      if (!doc.querySelector('form[name="config"]')) throw new Error('configure form을 찾지 못함 (로그인/권한 확인)');
-      return { doc, url };
+      return { ...(await parse(resp)), url };
     } catch (e) {
       errors.push(`${url} → ${e.message}`);
     }
@@ -40,10 +61,58 @@ async function fetchConfigDoc(configUrl) {
   throw new Error(errors.join(' | '));
 }
 
+function fetchConfigDoc(configUrl) {
+  return fetchWithFallback(configUrl, async (resp) => {
+    const doc = new DOMParser().parseFromString(await resp.text(), 'text/html');
+    if (!doc.querySelector('form[name="config"]')) throw new Error('configure form을 찾지 못함 (로그인/권한 확인)');
+    return { doc };
+  });
+}
+
+const BLOCK_TAGS = new Set(['ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DIV', 'DL', 'DT', 'FIELDSET', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'LI', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'TR', 'UL']);
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD']);
+
+// HTML을 줄 단위 text로 변환 (pre는 줄바꿈 유지, 그 밖은 공백 정리)
+function htmlToLines(root) {
+  const out = [];
+  const walk = (node, inPre) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out.push(inPre ? node.nodeValue : node.nodeValue.replace(/\s+/g, ' '));
+    } else if (node.nodeType === Node.ELEMENT_NODE && !SKIP_TAGS.has(node.tagName)) {
+      if (node.tagName === 'BR') { out.push('\n'); return; }
+      const block = BLOCK_TAGS.has(node.tagName);
+      if (block) out.push('\n');
+      for (const child of node.childNodes) walk(child, inPre || node.tagName === 'PRE');
+      if (block) out.push('\n');
+      else if (node.tagName === 'TD' || node.tagName === 'TH') out.push('\t');
+    }
+  };
+  walk(root, false);
+  return out.join('').split('\n').map((l) => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// configure가 아닌 page: 본문 text를 읽어 textarea 하나짜리 form(doc)으로 만들어 같은 비교/표시 흐름에 태운다.
+function fetchPageDoc(pageUrl) {
+  return fetchWithFallback(pageUrl, async (resp) => {
+    const body = await resp.text();
+    const html = /html/i.test(resp.headers.get('content-type') || '');
+    const text = html ? (() => {
+      const src = new DOMParser().parseFromString(body, 'text/html');
+      return htmlToLines(src.querySelector('#main-panel') || src.body);
+    })() : body.replace(/\r\n?/g, '\n');
+    const doc = new DOMParser().parseFromString(
+      '<!DOCTYPE html><html><body><form name="config"><div class="jenkins-form-item"><div class="jenkins-form-label">Page text</div>' +
+      '<textarea name="pageText" readonly rows="40" style="width:100%;box-sizing:border-box"></textarea></div></form></body></html>', 'text/html');
+    doc.querySelector('textarea').textContent = text;
+    return { doc };
+  });
+}
+
 async function loadJob(raw) {
-  const { jobUrl, configUrl } = toJobUrls(raw);
-  const { doc, url } = await fetchConfigDoc(configUrl);
-  return { name: jobDisplayName(jobUrl), configUrl: url, doc, entries: extractEntries(doc) };
+  const target = toTarget(raw);
+  const config = target.kind === 'config';
+  const { doc, url } = await (config ? fetchConfigDoc(target.url) : fetchPageDoc(target.url));
+  return { name: target.name, configUrl: url, saveable: config, doc, entries: extractEntries(doc) };
 }
 
 // ========== Alignment (LCS) ==========
@@ -141,8 +210,18 @@ function fillValue(parent, text, other, differs) {
   if (text === '') parent.classList.add('empty');
   if (!differs) { parent.textContent = text; return; }
   if (other === null) { appendHighlighted(parent, text, 0, 0); return; }
-  const { p, s } = commonAffix(text, other);
-  appendHighlighted(parent, text, p, s);
+  if (!filterRe) {
+    const { p, s } = commonAffix(text, other);
+    appendHighlighted(parent, text, p, s);
+    return;
+  }
+  // FilterOut이 있으면 필터된 text끼리 차이를 구하고, 원본 위치로 되돌려 표시한다 (제외된 부분이 구간 밖이면 highlight하지 않음)
+  const { text: ft, idx } = filterWithIndex(text);
+  const { p, s } = commonAffix(ft, filterLine(other));
+  const end = ft.length - s;
+  const from = p < ft.length ? idx[p] : text.length;
+  const to = end > 0 ? Math.max(idx[end - 1] + 1, from) : from;
+  appendHighlighted(parent, text, from, text.length - to);
 }
 
 function missingCell(side, label) {
@@ -175,7 +254,7 @@ function renderHeader(L, R) {
 }
 
 function itemDiffers(L, R) {
-  if (L && R) return L.value !== R.value;
+  if (L && R) return filterValue(L.value) !== filterValue(R.value);
   return !(L || R).blank;
 }
 
@@ -196,8 +275,8 @@ function renderItem(L, R) {
     grp.append(makeRow('has-diff', head('left'), head('right')));
     const la = L.value.split('\n');
     const lb = R.value.split('\n');
-    for (const [i, j] of alignLines(la, lb)) {
-      const lineDiff = i < 0 || j < 0 || la[i] !== lb[j];
+    for (const [i, j] of alignLines(la.map(filterLine), lb.map(filterLine))) {
+      const lineDiff = i < 0 || j < 0 || filterLine(la[i]) !== filterLine(lb[j]);
       const lineCell = (side, idx, text, other) => {
         if (idx < 0) return missingCell(side);
         const cell = el('div', `cell ${side}`);
@@ -254,7 +333,7 @@ function render(a, b) {
   badge.textContent = diffCount ? `차이 ${diffCount}건` : '차이 없음';
   badge.classList.add(diffCount ? 'has-diff' : 'no-diff');
   const status = $('status');
-  status.textContent = `${a.entries.length} / ${b.entries.length} entries`;
+  status.textContent = `${a.entries.length} / ${b.entries.length} entries${filterRe ? ` (FilterOut: ${filterRe.source})` : ''}`;
   status.classList.add('ok');
   compared = { a, b, pairs };
   document.querySelectorAll('input[name="viewMode"]').forEach((r) => { r.disabled = false; });
@@ -275,7 +354,9 @@ function setMode(mode) {
   $('scroller').hidden = raw;
   $('rawView').hidden = !raw;
   $('grid').classList.toggle('only-diff', mode === 'diff');
-  $('saveLeft').hidden = $('saveRight').hidden = !raw; // 편집은 원문 view에서만 가능
+  // 편집은 원문 view에서만 가능하고, configure가 아닌 page는 저장할 수 없다
+  $('saveLeft').hidden = !raw || !compared?.a.saveable;
+  $('saveRight').hidden = !raw || !compared?.b.saveable;
   $('saveLeft').disabled = $('saveRight').disabled = !compared || saving;
   if (raw && !rawBuilt) buildRawView(); // iframe이 보이는 상태에서 build
 }
@@ -348,14 +429,14 @@ function diffTextareas(L, R) {
   };
   const rebuild = () => {
     const [lv, rv] = sides.map((side) => controlValue(side.ta, 'textarea'));
-    sides.forEach((side) => { side.box.textContent = ''; show(side, lv !== rv); });
-    if (lv === rv) return;
+    sides.forEach((side) => { side.box.textContent = ''; show(side, filterValue(lv) !== filterValue(rv)); });
+    if (filterValue(lv) === filterValue(rv)) return;
     const la = lv.split('\n');
     const lb = rv.split('\n');
-    for (const [i, j] of alignLines(la, lb)) {
+    for (const [i, j] of alignLines(la.map(filterLine), lb.map(filterLine))) {
       const lt = i >= 0 ? la[i] : null;
       const rt = j >= 0 ? lb[j] : null;
-      const differs = lt !== rt;
+      const differs = (lt === null || rt === null) ? lt !== rt : filterLine(lt) !== filterLine(rt);
       for (const [box, text, other] of [[sides[0].box, lt, rt], [sides[1].box, rt, lt]]) {
         const ln = el('div', 'cmp-ln');
         if (text === null) ln.classList.add('cmp-gap');
@@ -402,7 +483,7 @@ function diffTextareas(L, R) {
 function refreshPair(L, R) {
   const lv = controlValue(L.el, L.type);
   const rv = controlValue(R.el, R.type);
-  const differs = lv !== rv;
+  const differs = filterValue(lv) !== filterValue(rv);
   [[L, rv], [R, lv]].forEach(([x, other]) => {
     x.el.classList.toggle('cmp-diff', differs);
     if (x.labelEl) x.labelEl.classList.toggle('cmp-diff', differs);
@@ -635,6 +716,10 @@ async function main() {
   raws.forEach((raw, i) => { links[i].textContent = raw; links[i].href = raw; });
 
   try {
+    const filterOut = params.get('f');
+    if (filterOut) {
+      try { filterRe = new RegExp(filterOut, 'g'); } catch (e) { throw new Error(`FilterOut regexp 오류: ${e.message}`); }
+    }
     const [a, b] = await Promise.all(raws.map((raw, i) => loadJob(raw).catch((e) => {
       throw new Error(`${i === 0 ? 'PARAM1' : 'PARAM2'}: ${e.message}`);
     })));
