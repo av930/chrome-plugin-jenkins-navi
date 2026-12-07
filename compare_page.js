@@ -466,6 +466,15 @@ function diffTextareas(L, R) {
     ta.scrollTop = 1 + line * (ln?.offsetHeight || 0) - rel; // 1: border
     ta.scrollLeft = scrollLeft;
   };
+  // 좌/우 diff block(편집 중이면 textarea)의 가로 scroll을 서로 맞춘다. 같은 값이면 대입하지 않아 event가 되돌아오지 않는다.
+  for (const key of ['box', 'ta']) {
+    sides.forEach((side, i) => {
+      side[key].addEventListener('scroll', () => {
+        const other = sides[1 - i][key];
+        if (other.scrollLeft !== side[key].scrollLeft) other.scrollLeft = side[key].scrollLeft;
+      });
+    });
+  }
   for (const side of sides) {
     side.box.addEventListener('click', (ev) => startEdit(side, ev.target.closest('.cmp-ln')));
     side.ta.addEventListener('blur', () => {
@@ -602,7 +611,7 @@ function syncScroll(frames, anchors) {
       const pair = items[Math.min(lo, items.length - 1)];
       const o = 1 - s;
       const offset = top(pair[s], w) - w.scrollY;
-      wins[o].scrollTo(0, top(pair[o], wins[o]) - offset);
+      wins[o].scrollTo(w.scrollX, top(pair[o], wins[o]) - offset); // 가로 위치도 함께 맞춘다
       expected[o] = wins[o].scrollY;
     });
   });
@@ -661,6 +670,18 @@ function buildRawView() {
 const NAV_OFFSET = 8; // 이동 후 diff 항목이 viewport 맨 위에서 떨어질 거리(px)
 let navState = null; // 마지막 이동: { idx, rel }. scroll이 그대로면 위치 대신 idx로 다음/이전을 정한다 (scroll 끝에 막힌 항목 처리)
 
+// elements 중 changed(el)인 연속 구간의 첫 element 목록
+function runStarts(elements, changed) {
+  const starts = [];
+  let prev = false;
+  for (const e of elements) {
+    const cur = changed(e);
+    if (cur && !prev) starts.push(e);
+    prev = cur;
+  }
+  return starts;
+}
+
 // 현재 view의 차이 위치 목록. rel(): viewport 맨 위 기준 항목 위치, scrollBy(d): 그 view를 d만큼 scroll
 function diffTargets() {
   if (currentMode() === 'raw') {
@@ -669,17 +690,28 @@ function diffTargets() {
     for (const pair of rawDiffs) {
       const s = [0, 1].find((k) => pair[k] && pair[k].getClientRects().length);
       if (s === undefined) continue; // 화면에 안 보이는 항목(hidden)
-      targets.push({ rel: () => pair[s].getBoundingClientRect().top, scrollBy: (d) => wins[s].scrollBy(0, d) });
+      const scrollBy = (d) => wins[s].scrollBy(0, d);
+      // 여러 줄 diff block(page 본문, script 등)은 항목 전체가 아니라 변경된 줄 구간마다 이동한다
+      const box = pair[s].querySelector?.('.cmp-ta');
+      const lines = box && box.getClientRects().length ? Array.from(box.children) : [];
+      const starts = runStarts(lines, (ln) => ln.classList.contains('cmp-chg') || ln.classList.contains('cmp-gap'));
+      if (starts.length) starts.forEach((ln) => targets.push({ rel: () => ln.getBoundingClientRect().top, scrollBy }));
+      else targets.push({ rel: () => pair[s].getBoundingClientRect().top, scrollBy });
     }
     return targets;
   }
   const sc = $('scroller');
-  return Array.from(document.querySelectorAll('#grid .grp[data-diff]'))
-    .filter((g) => g.getClientRects().length)
-    .map((g) => ({
-      rel: () => g.getBoundingClientRect().top - sc.getBoundingClientRect().top,
-      scrollBy: (d) => sc.scrollBy(0, d)
-    }));
+  const scrollBy = (d) => sc.scrollBy(0, d);
+  const targets = [];
+  for (const g of document.querySelectorAll('#grid .grp[data-diff]')) {
+    if (!g.getClientRects().length) continue;
+    // 여러 줄 비교 항목은 변경된 줄 구간마다 이동한다
+    const starts = runStarts(Array.from(g.querySelectorAll(':scope > .row.line')), (row) => row.classList.contains('has-diff'));
+    for (const target of starts.length ? starts : [g]) {
+      targets.push({ rel: () => target.getBoundingClientRect().top - sc.getBoundingClientRect().top, scrollBy });
+    }
+  }
+  return targets;
 }
 
 // dir > 0: 다음 diff, dir < 0: 이전 diff. 끝에서는 반대편 끝으로 순환.

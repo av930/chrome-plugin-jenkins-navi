@@ -85,7 +85,7 @@ FilterOut="^\d{2}:\d{2}:\d{2} "                             #Regexp (비우면 �
 #   ex: "#\d+"                                 build 번호         (Started by upstream #1234)
 #   ex: "\d+\.\d+\.\d+\.\d+"                   IP 주소            (VP6_COM_BUILD_10.158.11.125)
 #   ex: "\s+$"                                 줄 끝 공백
-#   ex: "^\d{2}:\d{2}:\d{2} |#\d+"             첫번째/세번째 동시 적용 (A|B 로 연결)
+#   ex: "^\d{2}:\d{2}:\d{2} |#\d+"             첫번째/세번째 동시 적용 (A|B 로 연결)`;
 
 // Parse "KEY=VALUE" lines into an object (first '=' splits key and value)
 function parseParamLines(text) {
