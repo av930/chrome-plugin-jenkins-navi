@@ -76,8 +76,9 @@ PARAM1=http://vjenkins.lge.com/jenkins06/job/job_A/         #비교할 page A
 PARAM2=http://vjenkins.lge.com/jenkins06/job/job_B/         #비교할 page B
 FilterOut="^\d{2}:\d{2}:\d{2} "                             #Regexp (비우면 미적용)
 
-# PARAM: job URL(view/folder 경로 포함, 끝에 /configure 가능)은 configure page로 변경하여 비교,
-#        그 외 URL(build, console, 다른 site 등)은 입력한 URL 자체의 본문을 비교 (이 경우 Save 불가)
+# PARAM: job / build / node URL(view/folder 경로 포함)은 compare 화면의 drop-down에서 고른 항목의 URL로 변경하여 비교
+#        (job: config(default)|json|xml|python, build: consoleText(default)|console|consoleFull|Time|parameters|injectedEnvVars(pipeline은 flowGraphTable)|rebuild, node: config(default)|log|systemInfo)
+#        그 외 URL(다른 site 등)은 입력한 URL 자체의 본문을 비교 (config 외에는 Save 불가)
 # FilterOut: 각 줄(line)에서 regexp에 일치하는 모든 부분을 지우고 비교. 일치한 부분만 다른 줄은 diff로 보지 않음 (화면에는 원본 표시)
 #   JavaScript regexp, 여러 패턴은 | 로 연결, 줄 단위라 ^ 는 각 줄의 시작
 #   ex: "^\d{2}:\d{2}:\d{2} "                  줄 앞의 시각       (13:17:25 Running as SYSTEM)

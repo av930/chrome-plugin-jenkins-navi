@@ -29,15 +29,69 @@ function filterWithIndex(line) {
 
 // ========== Fetch & parse ==========
 
-// URL이 job URL(/job/A/job/B/ 또는 그 뒤에 /configure)이면 configure page로 바꿔 비교하고 (job page 안의 view/folder 경로는 그대로 유지),
-// build 등 그 밖의 모든 page는 입력된 URL 자체를 비교한다.
-function toTarget(raw) {
+// URL의 category(job/build/node/etc)를 jenkins-shortcuts.js의 f key 분류와 같은 방식으로 판정한다:
+// node = /computer/<name>, build = job URL 뒤에 /<번호> (또는 lastBuild 등 permalink), job = 그 밖의 /job/... URL, etc = 나머지.
+// category마다 drop-down으로 고를 수 있는 sub 항목(base URL 뒤에 붙는 path)과 default가 있고, etc는 입력된 URL 자체를 비교한다.
+const TIMESTAMPS_PATH = '/timestamps/?time=HH:mm:ss&timeZone=GMT+9&appendLog';
+const CATEGORIES = {
+  job: {
+    default: 'config',
+    subs: { config: '/configure', json: '/api/json?pretty=true', xml: '/api/xml', python: '/api/python?pretty=true' }
+  },
+  build: {
+    default: 'consoleText',
+    subs: {
+      console: '/console', consoleFull: '/consoleFull', consoleText: '/consoleText', Time: TIMESTAMPS_PATH,
+      parameters: '/parameters/', injectedEnvVars: '/injectedEnvVars/', rebuild: '/rebuild/parameterized'
+    },
+    // pipeline build에는 injectedEnvVars가 없으므로 같은 자리에 flowGraphTable을 둔다
+    pipelineSubs: {
+      console: '/console', consoleFull: '/consoleFull', consoleText: '/consoleText', Time: TIMESTAMPS_PATH,
+      parameters: '/parameters/', flowGraphTable: '/flowGraphTable/', rebuild: '/rebuild/parameterized'
+    }
+  },
+  node: { default: 'config', subs: { config: '/configure', log: '/log', systemInfo: '/systemInfo' } }
+};
+const NODE_BASE_RE = /^(https?:\/\/[^?#]*?\/computer\/[^/?#]+)(?=[/?#]|$)/i;
+const BUILD_BASE_RE = /^(https?:\/\/[^?#]*?\/job\/[^/?#]+(?:\/job\/[^/?#]+)*\/(?:\d+|last[A-Za-z]*Build))(?=[/?#]|$)/i;
+const JOB_BASE_RE = /^(https?:\/\/[^?#]*?\/job\/[^/?#]+(?:\/job\/[^/?#]+)*)(?=[/?#]|$)/i;
+
+function classify(raw) {
   const url = raw.trim();
-  const m = url.match(/^(https?:\/\/[^?#]*?\/job\/[^/?#]+(?:\/job\/[^/?#]+)*)\/?(?:configure\/?)?(?:[?#].*)?$/);
-  if (m) return { kind: 'config', name: jobDisplayName(m[1]), url: `${m[1]}/configure` };
   if (!/^https?:\/\//i.test(url)) throw new Error(`http(s) URL이 아닙니다: ${raw}`);
+  let m = url.match(NODE_BASE_RE);
+  if (m) return { category: 'node', base: m[1], name: `node ${decodeURIComponent(m[1].split('/').pop())}`, url };
+  m = url.match(BUILD_BASE_RE);
+  if (m) return { category: 'build', base: m[1], name: buildDisplayName(m[1]), url };
+  m = url.match(JOB_BASE_RE);
+  if (m) return { category: 'job', base: m[1], name: jobDisplayName(m[1]), url };
   const u = new URL(url);
-  return { kind: 'page', name: decodeURIComponent(u.host + u.pathname.replace(/\/$/, '')), url };
+  return { category: 'etc', base: url, name: decodeURIComponent(u.host + u.pathname.replace(/\/$/, '')), url };
+}
+
+const subsOf = (info) => (info.pipeline && CATEGORIES[info.category].pipelineSubs) || CATEGORIES[info.category]?.subs;
+
+// pipeline build(WorkflowRun)인지 build API의 _class로 판정한다. 읽지 못하면 일반 build로 보고, 실제 오류는 본문 load에서 보고된다.
+async function isPipelineBuild(info) {
+  try {
+    const { data } = await fetchWithFallback(`${info.base}/api/json?tree=_class`, async (resp) => ({ data: await resp.json() }));
+    return /workflow/i.test(data._class || '');
+  } catch {
+    return false;
+  }
+}
+
+// sub: category의 sub 항목 이름 (없거나 모르는 값이면 default). etc는 sub가 없어 입력된 URL 자체를 비교한다.
+function toTarget(info, sub) {
+  const subs = subsOf(info);
+  if (!subs) return { kind: 'page', name: info.name, url: info.url };
+  const key = Object.hasOwn(subs, sub) ? sub : CATEGORIES[info.category].default;
+  return { kind: key === 'config' ? 'config' : 'page', name: key === 'config' ? info.name : `${info.name} · ${key}`, url: info.base + subs[key] };
+}
+
+function buildDisplayName(buildUrl) {
+  const i = buildUrl.lastIndexOf('/');
+  return `${jobDisplayName(buildUrl.slice(0, i))} #${buildUrl.slice(i + 1)}`;
 }
 
 function jobDisplayName(jobUrl) {
@@ -80,6 +134,12 @@ function htmlToLines(root) {
       out.push(inPre ? node.nodeValue : node.nodeValue.replace(/\s+/g, ' '));
     } else if (node.nodeType === Node.ELEMENT_NODE && !SKIP_TAGS.has(node.tagName)) {
       if (node.tagName === 'BR') { out.push('\n'); return; }
+      if (node.tagName === 'INPUT') { // 입력 form(rebuild 등)은 입력된 값이 내용이므로 text로 남긴다 (hidden은 crumb 등이라 제외)
+        const type = (node.getAttribute('type') || 'text').toLowerCase();
+        if (type === 'checkbox' || type === 'radio') out.push(node.hasAttribute('checked') ? ' [x] ' : ' [ ] ');
+        else if (!['hidden', 'submit', 'button', 'image', 'reset', 'password'].includes(type)) out.push(` ${node.getAttribute('value') || ''} `);
+        return;
+      }
       const block = BLOCK_TAGS.has(node.tagName);
       if (block) out.push('\n');
       for (const child of node.childNodes) walk(child, inPre || node.tagName === 'PRE');
@@ -108,8 +168,8 @@ function fetchPageDoc(pageUrl) {
   });
 }
 
-async function loadJob(raw) {
-  const target = toTarget(raw);
+async function loadJob(raw, sub) {
+  const target = toTarget(raw, sub);
   const config = target.kind === 'config';
   const { doc, url } = await (config ? fetchConfigDoc(target.url) : fetchPageDoc(target.url));
   return { name: target.name, configUrl: url, saveable: config, doc, entries: extractEntries(doc) };
@@ -748,11 +808,37 @@ async function main() {
   raws.forEach((raw, i) => { links[i].textContent = raw; links[i].href = raw; });
 
   try {
+    const infos = raws.map((raw, i) => {
+      try { return classify(raw); } catch (e) { throw new Error(`${i === 0 ? 'PARAM1' : 'PARAM2'}: ${e.message}`); }
+    });
+    // 두 대상이 같은 category(job/build/node)일 때만 drop-down으로 sub 항목을 골라 같은 sub끼리 비교한다. 다르면 각자 default, etc는 입력된 URL 그대로.
+    const cat = CATEGORIES[infos[0].category === infos[1].category ? infos[0].category : null];
+    if (cat?.pipelineSubs) { // build: 둘 다 pipeline일 때만 injectedEnvVars 대신 flowGraphTable
+      const pipeline = (await Promise.all(infos.map(isPipelineBuild))).every(Boolean);
+      infos.forEach((info) => { info.pipeline = pipeline; });
+    }
+    let sub = null;
+    if (cat) {
+      const select = $('subSelect');
+      const subs = subsOf(infos[0]);
+      sub = Object.hasOwn(subs, params.get('sub')) ? params.get('sub') : cat.default;
+      for (const name of Object.keys(subs)) select.add(new Option(name, name));
+      select.value = sub;
+      select.hidden = false;
+      select.addEventListener('change', () => {
+        if (compared && [compared.a, compared.b].some((job) => changedEntries(job).length) && !confirm('저장하지 않은 변경이 있습니다. 다른 항목으로 바꾸면 사라집니다. 계속할까요?')) {
+          select.value = sub;
+          return;
+        }
+        params.set('sub', select.value);
+        location.search = params.toString();
+      });
+    }
     const filterOut = params.get('f');
     if (filterOut) {
       try { filterRe = new RegExp(filterOut, 'g'); } catch (e) { throw new Error(`FilterOut regexp 오류: ${e.message}`); }
     }
-    const [a, b] = await Promise.all(raws.map((raw, i) => loadJob(raw).catch((e) => {
+    const [a, b] = await Promise.all(infos.map((info, i) => loadJob(info, sub).catch((e) => {
       throw new Error(`${i === 0 ? 'PARAM1' : 'PARAM2'}: ${e.message}`);
     })));
     [a, b].forEach((job, i) => {

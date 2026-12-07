@@ -43,7 +43,16 @@ FilterOut=""
 ```
 
 Execute 하면 각 job의 `<job>/configure` 페이지 DOM을 읽어 `compare_page.html`에서 좌/우 pane으로 항목별 정렬 비교한다 (한 scroll로 동시 스크롤, 차이는 노란 배경+빨간 글씨).
-job URL(`.../job/A/`, `.../job/A/job/B/`, view 경로가 앞에 붙은 것 포함, 끝에 `/configure`가 붙은 것도 동일)은 configure 페이지로 바꿔 비교한다. 그 밖의 URL(build 페이지, 다른 site 등)은 입력한 URL 자체의 본문 text를 줄 단위로 비교한다 (이 경우 저장은 불가).
+두 URL의 종류(f key의 sub key 분류와 같은 방식: job / build / node / 그 외)가 같으면 화면 제목 `Job Config Compare` 오른쪽에 drop-down이 나타나 같은 sub 항목끼리 비교한다 (선택값은 compare URL의 `sub=`에 유지).
+
+| 종류 | drop-down 항목 (default 굵게) | URL |
+|---|---|---|
+| job (`.../job/A/`, view 경로 포함) | **config**, json, xml, python | `/configure`, `/api/json?pretty=true`, `/api/xml`, `/api/python?pretty=true` |
+| build (`.../job/A/12/`, `lastBuild` 등) | console, consoleFull, **consoleText**, Time, parameters, injectedEnvVars (pipeline build는 flowGraphTable), rebuild | `/console`, `/consoleFull`, `/consoleText`, `/timestamps/?time=HH:mm:ss&timeZone=GMT+9&appendLog`, `/parameters/`, `/injectedEnvVars/` (pipeline: `/flowGraphTable/`), `/rebuild/parameterized` |
+| node (`.../computer/N/`) | **config**, log, systemInfo | `/configure`, `/log`, `/systemInfo` |
+| 그 외 (다른 site 등) | 없음 | 입력한 URL 자체의 본문 text를 줄 단위로 비교 |
+
+`config`만 form 단위 비교/저장이 가능하고, 나머지 항목은 본문 text를 줄 단위로 비교한다 (저장 불가). 두 URL의 종류가 서로 다르면 drop-down 없이 각각 default 항목으로 비교한다.
 `FilterOut="regexp"`를 주면 비교하는 모든 값(textarea, 페이지 본문 등)에서 **줄 단위로** regexp에 일치하는 부분을 제거한 뒤 비교한다. 일치한 부분만 다른 줄은 차이로 보지 않는다 (예: `FilterOut="^\d{2}:\d{2}:\d{2} "` 은 줄 앞의 시각을 무시). 화면에는 원본 값이 그대로 표시되고, 비어 있으면 적용하지 않는다.
 비교 대상: section/chunk 제목, input, checkbox/radio, select, textarea(pipeline script, shell, description 등), SCM, build parameter, trigger 등 configure form의 모든 입력 요소.
 
