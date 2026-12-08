@@ -68,12 +68,39 @@ body {
   flex: 1;
 }
 
-.version {
-  font-size: 9px;
-  color: #aaa;
+.header-meta {
   position: absolute;
   right: 8px;
   top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.version {
+  font-size: 9px;
+  color: #aaa;
+}
+
+.help-btn {
+  padding: 0 6px;
+  border: none;
+  border-radius: 3px;
+  background: #f0a500;
+  color: #222;
+  font-size: 8px;
+  font-weight: bold;
+  line-height: 14px;
+  cursor: pointer;
+}
+.help-btn:hover { background: #ffc233; }
+
+.author {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  font-size: 13px;
+  color: #fff;
 }
 
 .radio-group {

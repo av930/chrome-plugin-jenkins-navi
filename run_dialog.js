@@ -922,6 +922,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Popup Mode
     console.log('Initializing Popup Mode');
     displayVersion();
+    document.getElementById('helpBtn').addEventListener('click', () => {
+      chrome.tabs.create({ url: chrome.runtime.getURL('help_page.html') });
+    });
     await loadConfig();
 
     // 라디오 버튼 변경 이벤트 리스너는 동적으로 생성된 후에 추가
